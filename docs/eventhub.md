@@ -2,7 +2,7 @@
 
 One append-only table of events, pushed to whoever needs to wake up.
 
-Status: **design, nothing built.** Decided with the user on 2026-11-09 (conversation: event log -> alerts table -> shared table with
+Status: **design, nothing built; open decisions closed 2026-11-09 (section 9).** Decided with the user on 2026-11-09 (conversation: event log -> alerts table -> shared table with
 push -> small hub instead of a message broker -> user-injected messages from cron -> scope widened to "more components will
 publish and consume" -> name **EventHub**; the generic name replaces the first drafts, which said AlertHub / alerts / tickers).
 If this page and the code disagree, the code wins.
@@ -231,18 +231,18 @@ CLI can), acks, edits the registry or the watch list, or handles tokens. Injecte
 `skills/eventhub/SKILL.md`: how an agent should read events (ids point to the source component; fetch the item through that component's own
 quarantined path).
 
-## 9. Decisions needed from the user
+## 9. Decisions (interview 2026-11-09)
 
-1. **Components call out.** Both feeders have the rule "standalone, call no other component". The event sink makes them post to a URL.
-   Recommended: allow it as a *generic* outbound sink (a URL and a token file in their own settings, default off, no knowledge of EventHub),
-   and update both CLAUDE.md files to say so. Alternative: the hub pulls from them (that is polling, which you ruled out).
-2. ~~Where the code lives~~ **Decided 2026-11-09:** its own repo, `github.com/FinnancialDaemon/EventHub` (same org as the feeders and InfraSetup). Visibility: as created.
-3. Port 8704 and token prefix `eh_`: ok?
-4. Is the feeders' real home `~/.findaemon/<feeder>` or `~/.<feeder>`? (decides the hub's default.)
-5. Messages: user-authored text up to 512 characters in `payload.text` (recommended, labelled `origin: user`) vs topic only with no text.
-6. Retention: `eventhub prune --older-than 90d` as a manual command only, refusing to delete rows above the slowest consumer's cursor; no
-   automatic deletion. Ok?
-7. Which seed kinds ship (the six in section 3), or start with an empty registry and require the user to add each?
+All seven answered by the user:
+1. **Components call out through a generic event sink:** a URL and a token-file setting in each publisher's own settings (default off, set only at its CLI), plus a
+   local outbox; the publisher knows nothing about EventHub. DataFeeder's and NewsFeeder's CLAUDE.md get updated to allow it when step 6 of the build order is done.
+2. **Where the code lives:** this repo, `github.com/FinnancialDaemon/EventHub`.
+3. **Port 8704 (8804 for `live`) and token prefix `eh_`.**
+4. **Home:** `~/.findaemon/<name>` (what `agentic_trading` and InfraSetup use); EventHub defaults to `~/.findaemon/eventhub` when run by trading (its own default stays `~/.eventhub`).
+   Not yet checked on the real machine which directories exist.
+5. **Messages may carry user-written text** up to 512 characters in `payload.text`, labelled `origin: user`.
+6. **Retention is manual:** `eventhub prune --older-than 90d`, refusing to delete rows above the slowest consumer's cursor; nothing is deleted automatically.
+7. **Seed kinds:** the six examples of section 3 ship, labelled "example, not a recommendation".
 
 ## 10. Safety rules (tested)
 
