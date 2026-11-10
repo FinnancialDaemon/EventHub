@@ -1,7 +1,7 @@
 # EventHub
 
 Standalone local event hub (port 8704): components publish facts to one append-only SQLite table (`events.db`), consumers receive them by
-push (SSE) with cursor replay. **Status: design only; no code yet.** Read `docs/eventhub.md` first (design, decisions, build order);
+push (SSE) with cursor replay. **Status: steps 1-3 of the build order built (`config`, `clock`, `errors`, `auth`, `store`, `api` + SSE, `send`, `tokens` / `kinds` / `watch` / `send` CLIs, tests); step 4 EventHub side built (`daemon`: `eventhub run|start|stop|status`, `install.sh`, `setup.sh`; contract in docs section 13); step 5 built: `eventhub mcp` (read-only stdio MCP, optional `mcp` extra) + `skills/eventhub/SKILL.md`; publishers (6-7) not started.** Read `docs/eventhub.md` first (design, decisions, build order);
 if the doc and the code disagree, the code wins and the doc gets fixed.
 
 Siblings (own repos, same conventions): DataFeeder, NewsFeeder, InfraSetup, Registrar, all under `~/FinnancialDaemon/`. The trading system is
@@ -19,11 +19,18 @@ Siblings (own repos, same conventions): DataFeeder, NewsFeeder, InfraSetup, Regi
 - **Tokens:** `eh_<id>_<secret>`, SHA-256 only, created only at the local CLI, scopes `publish` / `read` / `ack`, same tool and limits as the feeders
   (max 90 days, rotation with grace, audit). A publisher's `source` is bound to its token and limited to the kinds that name it. Secrets never in a log, error or output.
 - **Never on the protection path:** nothing in the trading engine waits on the hub.
+- **MCP:** one tool per GET route that is not the stream/cursor; a test requires a tool or a written reason per route. Never add a tool that publishes, acks, writes or handles tokens. The token never appears in a result, error or log. The core must run, and its tests pass, without importing `mcp`.
 - Dependencies pinned; ask before adding one. Every change ships with tests (no network; a guard blocks everything but loopback).
-- `install.sh`/`setup.sh`: idempotent, no sudo, no system pip, never print a token, never choose anything for the user (same as the feeders).
+- `install.sh`/`setup.sh` (flags as DataFeeder's where they apply; `docs/install.md`): idempotent, no sudo, no system pip, never print a token, never choose anything for the user (same as the feeders).
+
+## Layout
+- `src/eventhub/`: `auth.py` (`eh_...` tokens, `eventhub-auth.db`), `store.py` (`events.db`: append-only events, kind registry + seeds, dedupe, watch list, cursors), `cli.py` (`eventhub run|start|stop|status|tokens|kinds|watch|send ...`), `api.py` (REST v1 + SSE, stdlib `ThreadingHTTPServer`, loopback), `send.py` (`eventhub send`, outbound HTTP to loopback only; `daemon.py` makes the one other call, the loopback health check), `daemon.py` (`run`/pidfile/signals/health check; the daemon binds loopback only), `mcp_server.py` (`eventhub mcp`: four read tools, optional `mcp` extra imported only inside functions, loopback only, token scrubbed), `mcp_coverage.py` (a tool or a written reason per REST route, checked against the real tools), `config.py`, `clock.py`, `errors.py`. Standard library only (runtime has no dependencies; `mcp` is an optional pinned extra, `requirements-mcp.lock`).
+- `skills/eventhub/SKILL.md`: how an agent reads events.
+- `tests/`: pytest, no network (a guard blocks everything but loopback). Run with `.venv/bin/pytest`.
 
 ## Environment
-Python 3.12, always in `.venv` (never install into the system Python). Data lives outside the repo: `EVENTHUB_HOME` (default `~/.eventhub`), instance via `--instance`.
+Python 3.12, always in `.venv` (never install into the system Python): `python3.12 -m venv .venv`, `.venv/bin/pip install -r requirements.lock -r requirements-mcp.lock && .venv/bin/pip install -e '.[test,mcp]'` (the MCP lock is optional; `./install.sh --no-mcp` skips it).
+Data lives outside the repo: `EVENTHUB_HOME` (else `$FINDAEMON_HOME/eventhub`, else `~/.eventhub`), instance via `--instance`. Tests use a temp home.
 
 ## Working style
 Short, decision-oriented answers with a recommended option; say what was not verified. Do not commit or push unless asked.

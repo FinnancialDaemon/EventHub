@@ -3,7 +3,7 @@
 Small local event hub: feeders, cron and other components publish facts, and consumers get them by push with replay.
 Append-only SQLite, no broker. *Publish a fact once, wake whoever needs to know.*
 
-**Status: design only, nothing built yet.** The design is in [`docs/eventhub.md`](docs/eventhub.md).
+**Status: steps 1-3 built (config, clock, errors, token store, event store, the REST API with SSE stream, and the `eventhub tokens|kinds|watch|send` CLIs, with tests); the daemon, `install.sh`/`setup.sh` (step 4, EventHub side) and the read-only MCP server `eventhub mcp` with `skills/eventhub/SKILL.md` (step 5); publishers and the waker (6-7) are not built.** The design is in [`docs/eventhub.md`](docs/eventhub.md).
 
 EventHub collects events from the components of a system in one place. Data feeders publish a fact when something new arrives for a
 ticker you watch (a news item, a filing, a daily bar, a split, a stale source), you can inject your own messages from a crontab with
