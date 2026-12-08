@@ -23,6 +23,9 @@ Siblings (own repos, same conventions): DataFeeder, NewsFeeder, InfraSetup, Regi
 - Dependencies pinned; ask before adding one. Every change ships with tests (no network; a guard blocks everything but loopback).
 - `install.sh`/`setup.sh` (flags as DataFeeder's where they apply; `docs/install.md`): idempotent, no sudo, no system pip, never print a token, never choose anything for the user (same as the feeders).
 
+## Token CLI convention (v2.1)
+`eventhub tokens rotate NAME [--grace D] [--file PATH]`: with `--file` the new secret goes only to PATH (mode 600, never overwrites, no symlink, empty PATH refused), written inside the rotation transaction (a failed write rotates nothing); prints only the path. `eventhub tokens audit --user NAME --json`: JSON list of tokens named NAME or NAME.<service> (status, expiry, calls, last_used; never a secret or hash); NAME matches `[a-z][a-z0-9_-]{0,23}`. Without the new flags both commands behave as before.
+
 ## Layout
 - `src/eventhub/`: `auth.py` (`eh_...` tokens, `eventhub-auth.db`), `store.py` (`events.db`: append-only events, kind registry + seeds, dedupe, watch list, cursors), `cli.py` (`eventhub run|start|stop|status|tokens|kinds|watch|send ...`), `api.py` (REST v1 + SSE, stdlib `ThreadingHTTPServer`, loopback), `send.py` (`eventhub send`, outbound HTTP to loopback only; `daemon.py` makes the one other call, the loopback health check), `daemon.py` (`run`/pidfile/signals/health check; the daemon binds loopback only), `mcp_server.py` (`eventhub mcp`: four read tools, optional `mcp` extra imported only inside functions, loopback only, token scrubbed), `mcp_coverage.py` (a tool or a written reason per REST route, checked against the real tools), `config.py`, `clock.py`, `errors.py`. Standard library only (runtime has no dependencies; `mcp` is an optional pinned extra, `requirements-mcp.lock`).
 - `skills/eventhub/SKILL.md`: how an agent reads events.

@@ -176,3 +176,96 @@ def test_the_entry_point_is_declared():
     meta = tomllib.loads((Path(__file__).resolve().parents[1] / "pyproject.toml").read_text())
     assert meta["project"]["scripts"] == {"eventhub": "eventhub.cli:main"}
     assert meta["project"]["dependencies"] == []
+
+
+# ---- v2.1 token flags: rotate --file, audit --user --json ------------------------------------------------------
+import json
+import os
+
+
+def test_rotate_file_writes_new_secret_only_to_file(cli, inst):
+    _, out = cli("tokens", "create", "waker")
+    old = out.splitlines()[0]
+    path = inst.home / "secrets" / "rot.token"
+    code, out = cli("tokens", "rotate", "waker", "--grace", "1h", "--file", str(path))
+    assert code == 0 and out.strip() == str(path) and "eh_" not in out
+    new = path.read_text().strip()
+    assert new.startswith("eh_") and new != old and (path.stat().st_mode & 0o777) == 0o600
+    assert secret_of(new) not in cli("tokens", "audit")[1]
+    assert cli("tokens", "list")[0] == 0
+
+
+def test_rotate_file_never_overwrites_and_rotates_nothing(cli, inst):
+    cli("tokens", "create", "waker")
+    path = inst.home / "exists.token"
+    path.write_text("keep\n")
+    code, out = cli("tokens", "rotate", "waker", "--file", str(path))
+    assert code == 1 and path.read_text() == "keep\n"
+    assert "rotate " not in cli("tokens", "audit")[1]
+
+
+def test_rotate_file_refuses_symlink_and_empty_path(cli, inst, tmp_path):
+    cli("tokens", "create", "waker")
+    link = inst.home / "link.token"
+    link.symlink_to(tmp_path / "t")
+    assert cli("tokens", "rotate", "waker", "--file", str(link))[0] == 1
+    assert not (tmp_path / "t").exists()
+    assert cli("tokens", "rotate", "waker", "--file", "")[0] == 1
+    assert "rotate " not in cli("tokens", "audit")[1]
+
+
+def test_rotate_file_write_failure_commits_nothing(cli, inst):
+    cli("tokens", "create", "waker")
+    blocker = inst.home / "blocker"
+    blocker.write_text("x")
+    code, _ = cli("tokens", "rotate", "waker", "--file", str(blocker / "sub" / "t.token"))
+    assert code == 1 and "rotate " not in cli("tokens", "audit")[1]
+
+
+def test_rotate_file_grace_maximum_one_day(cli, inst):
+    cli("tokens", "create", "waker")
+    path = inst.home / "g.token"
+    assert cli("tokens", "rotate", "waker", "--grace", "2d", "--file", str(path))[0] == 1
+    assert not path.exists()
+    assert cli("tokens", "rotate", "waker", "--grace", "1d", "--file", str(path))[0] == 0
+
+
+def test_audit_user_json_lists_that_users_tokens_without_secrets(cli):
+    _, out = cli("tokens", "create", "example.eventhub")
+    token = out.splitlines()[0]
+    cli("tokens", "create", "example2.eventhub")
+    cli("tokens", "create", "other.eventhub")
+    code, out = cli("tokens", "audit", "--user", "example", "--json")
+    rows = json.loads(out)
+    assert code == 0 and [r["name"] for r in rows] == ["example.eventhub"]
+    r = rows[0]
+    assert {"name", "status", "expires", "calls", "last_used"} <= set(r)
+    assert r["status"] == "active" and r["calls"] == 0 and r["last_used"] is None
+    assert secret_of(token) not in out and "hash" not in out
+
+
+def test_audit_user_validates_name_and_json_needs_user(cli):
+    assert cli("tokens", "audit", "--user", "Bad Name", "--json")[0] == 1
+    assert cli("tokens", "audit", "--user", "", "--json")[0] == 1
+    assert cli("tokens", "audit", "--user", "x" * 25, "--json")[0] == 1
+    assert cli("tokens", "audit", "--user", "nobody", "--json") == (0, "[]")
+
+
+def test_audit_default_behaviour_unchanged(cli):
+    cli("tokens", "create", "a")
+    code, out = cli("tokens", "audit")
+    assert code == 0 and "create" in out
+
+
+@pytest.mark.parametrize("name", ["default", "local"])
+def test_new_flags_work_on_default_and_local_instances(temp_home, clock, name):
+    inst = get_instance(name, temp_home)
+    def run(*argv):
+        lines = []
+        code = eh_cli.main(["--home", str(inst.home), "--instance", name, *argv], out=lines.append, clock=clock)
+        return code, "\n".join(lines)
+    assert run("tokens", "create", "example.eventhub")[0] == 0
+    path = inst.home / "secrets" / "eventhub-server-waker.token"
+    assert run("tokens", "rotate", "example.eventhub", "--file", str(path))[0] == 0
+    assert path.exists() and os.stat(path).st_mode & 0o777 == 0o600
+    assert len(json.loads(run("tokens", "audit", "--user", "example", "--json")[1])) == 1

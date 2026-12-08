@@ -4,7 +4,7 @@
     run                                              the daemon in the foreground (the default when no command is given)
     start | stop | status                            the daemon in the background (pidfile, log file) / its state
     tokens create NAME [--scopes read,ack] [--source SOURCE] [--ttl 30d] [--file PATH]|list|revoke NAME|
-           rotate NAME [--grace 1h]|audit [--failed] [--limit N]
+           rotate NAME [--grace 1h] [--file PATH]|audit [--failed] [--limit N] | audit --user NAME --json
 
     kinds list | add NAME --keys a,b --sources x,y [--watch-filtered] [--note TEXT] | disable NAME | enable NAME |
            set NAME [--keys a,b] [--sources x,y] [--watch-filtered|--no-watch-filtered] [--note TEXT]
@@ -19,7 +19,9 @@ A secret is printed (or written to --file) only by `create` and `rotate`; every 
 All output goes through `out`. Exit codes: 0 done, 1 refused or failed, 2 usage.
 """
 import argparse
+import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -178,9 +180,23 @@ def _write_token_file(path: Path, token: str):
         f.write(token + "\n")
 
 
+USER_RE = re.compile(r"^[a-z][a-z0-9_-]{0,23}\Z")
+
+
 def _tokens(args, instance, clock, out):
     cmd = args.tokens_cmd
     path = None
+    if cmd == "audit" and (args.user is not None or args.json):
+        if args.user is None:
+            raise ValueError("--json needs --user NAME")
+        if not USER_RE.match(args.user):
+            raise ValueError("bad user name: use [a-z][a-z0-9_-]{0,23}")
+    if cmd == "rotate" and args.file is not None:
+        if not args.file.strip():
+            raise ValueError("--file needs a path")
+        path = Path(args.file).expanduser()
+        if os.path.lexists(path):
+            raise ValueError(f"{path} already exists; remove it first")
     if cmd == "create" and args.file:
         path = Path(args.file).expanduser()
         if os.path.lexists(path):
@@ -216,8 +232,28 @@ def _tokens(args, instance, clock, out):
         elif cmd == "revoke":
             out(f"revoked {auth.revoke(args.name)}")
         elif cmd == "rotate":
-            _, token = auth.rotate(args.name, parse_ttl(args.grace) if args.grace else timedelta(0))
-            out(token)
+            grace = parse_ttl(args.grace) if args.grace else timedelta(0)
+            if path is None:
+                _, token = auth.rotate(args.name, grace)
+                out(token)
+            else:
+                def deliver(token):
+                    try:
+                        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+                        _write_token_file(path, token)
+                    except OSError:
+                        if path.is_file() and not path.is_symlink() and path.stat().st_size == 0:
+                            path.unlink()               # our own half-made file, never a pre-existing one (those are refused earlier)
+                        raise ValueError(f"cannot write the token file {path}; nothing was rotated") from None
+                auth.rotate(args.name, grace, deliver=deliver)
+                out(str(path))
+        elif args.user is not None:
+            now = clock.now()
+            rows = [{"name": t.name, "id": t.id, "status": t.status(now), "scopes": list(t.scopes), "source": t.source,
+                     "expires": t.expires_at.isoformat(), "calls": t.call_count,
+                     "last_used": t.last_used_at.isoformat() if t.last_used_at else None}
+                    for t in auth.list() if t.name == args.user or t.name.startswith(args.user + ".")]
+            out(json.dumps(rows))
         else:
             for r in auth.audit(failed_only=args.failed, limit=args.limit):
                 out(f"{r.at:%Y-%m-%d %H:%M:%S} {r.event:8} {'ok ' if r.ok else 'DENY'} {r.name or '-':16} {r.detail}")
@@ -288,8 +324,11 @@ def build_parser():
     tr = ts.add_parser("rotate", help="new secret for an existing token (same id, scopes and source)")
     tr.add_argument("name")
     tr.add_argument("--grace", help="keep the old secret valid for this long, for example 1h (maximum 1d)")
+    tr.add_argument("--file", help="write the new secret to this new file (mode 600, never overwritten) and print only its path")
     ta = ts.add_parser("audit", help="the token audit log")
     ta.add_argument("--failed", action="store_true")
+    ta.add_argument("--user", help="list this user's tokens (names NAME or NAME.<service>) instead of the log; use with --json")
+    ta.add_argument("--json", action="store_true", help="with --user: a JSON list (never a secret or hash)")
     ta.add_argument("--limit", type=int, default=50)
     return p
 
