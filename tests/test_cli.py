@@ -249,6 +249,10 @@ def test_audit_user_validates_name_and_json_needs_user(cli):
     assert cli("tokens", "audit", "--user", "", "--json")[0] == 1
     assert cli("tokens", "audit", "--user", "x" * 25, "--json")[0] == 1
     assert cli("tokens", "audit", "--user", "nobody", "--json") == (0, "[]")
+    assert cli("tokens", "audit", "--json")[0] == 2
+    assert cli("tokens", "audit", "--user", "nobody")[0] == 2
+    assert cli("tokens", "audit", "--user", "nobody", "--json", "--failed")[0] == 2
+    assert cli("tokens", "audit", "--user", "nobody", "--json", "--limit", "5")[0] == 2
 
 
 def test_audit_default_behaviour_unchanged(cli):
@@ -269,3 +273,96 @@ def test_new_flags_work_on_default_and_local_instances(temp_home, clock, name):
     assert run("tokens", "rotate", "example.eventhub", "--file", str(path))[0] == 0
     assert path.exists() and os.stat(path).st_mode & 0o777 == 0o600
     assert len(json.loads(run("tokens", "audit", "--user", "example", "--json")[1])) == 1
+
+
+# ---- hardening: path checks, cleanup rule, fsync -----------------------------------------------------------------
+from pathlib import Path
+from eventhub.auth import AuthStore
+
+
+def _rotations(cli):
+    return cli("tokens", "audit")[1].count(" rotate ")
+
+
+def test_rotate_file_refuses_dotdot_and_symlinked_ancestor(cli, inst):
+    cli("tokens", "create", "waker")
+    real = inst.home.resolve() / "real"
+    real.mkdir()
+    (inst.home.resolve() / "lnk").symlink_to(real)
+    assert cli("tokens", "rotate", "waker", "--file", str(real / ".." / "x.token"))[0] == 1
+    code, _ = cli("tokens", "rotate", "waker", "--file", str(inst.home.resolve() / "lnk" / "sub" / "x.token"))
+    assert code == 1 and not (real / "sub").exists()
+    code, _ = cli("tokens", "create", "other", "--file", str(inst.home.resolve() / "lnk" / "y.token"))
+    assert code == 1 and not (real / "y.token").exists()
+    assert _rotations(cli) == 0
+
+
+def test_rotate_file_creates_each_new_parent_0700(cli, inst):
+    cli("tokens", "create", "waker")
+    old = os.umask(0)
+    try:
+        base = inst.home.resolve() / "a"
+        code, _ = cli("tokens", "rotate", "waker", "--file", str(base / "b" / "c" / "t.token"))
+    finally:
+        os.umask(old)
+    assert code == 0
+    for d in (base, base / "b", base / "b" / "c"):
+        assert (d.stat().st_mode & 0o777) == 0o700
+
+
+def test_failed_write_unlinks_own_file_and_rotates_nothing(cli, inst, monkeypatch):
+    cli("tokens", "create", "waker")
+    path = inst.home.resolve() / "t.token"
+    def boom(fd):
+        raise OSError("disk")
+    monkeypatch.setattr(os, "fsync", boom)
+    assert cli("tokens", "rotate", "waker", "--file", str(path))[0] == 1
+    assert not path.exists() and _rotations(cli) == 0
+
+
+def test_fsync_is_called_before_commit(cli, inst, monkeypatch):
+    cli("tokens", "create", "waker")
+    calls = []
+    real = os.fsync
+    monkeypatch.setattr(os, "fsync", lambda fd: (calls.append(1), real(fd))[1])
+    assert cli("tokens", "rotate", "waker", "--file", str(inst.home.resolve() / "t.token"))[0] == 0
+    assert calls
+
+
+def test_failure_after_delivery_but_rolled_back_unlinks(cli, inst, monkeypatch):
+    cli("tokens", "create", "waker")
+    path = inst.home.resolve() / "t.token"
+    orig = AuthStore.rotate
+    def rot(self, sel, grace=None, deliver=None):
+        def d(tok):
+            deliver(tok)
+            raise RuntimeError("commit failed")
+        return orig(self, sel, grace, deliver=d)
+    monkeypatch.setattr(AuthStore, "rotate", rot)
+    with pytest.raises(RuntimeError):
+        cli("tokens", "rotate", "waker", "--file", str(path))
+    assert not path.exists() and _rotations(cli) == 0
+
+
+def test_ambiguous_failure_after_commit_keeps_file(cli, inst, monkeypatch):
+    cli("tokens", "create", "waker")
+    path = inst.home.resolve() / "t.token"
+    orig = AuthStore.rotate
+    def rot(self, *a, **k):
+        orig(self, *a, **k)
+        raise RuntimeError("after commit")
+    monkeypatch.setattr(AuthStore, "rotate", rot)
+    code, out = cli("tokens", "rotate", "waker", "--file", str(path))
+    assert code == 1 and path.exists() and "unknown" in out and str(path) in out
+    assert path.read_text().startswith("eh_")
+
+
+def test_keyboard_interrupt_before_commit_unlinks_own_file(cli, inst, monkeypatch):
+    cli("tokens", "create", "waker")
+    path = inst.home.resolve() / "t.token"
+    def boom(fd):
+        raise KeyboardInterrupt
+    monkeypatch.setattr(os, "fsync", boom)
+    with pytest.raises(KeyboardInterrupt):
+        cli("tokens", "rotate", "waker", "--file", str(path))
+    assert not path.exists() and _rotations(cli) == 0

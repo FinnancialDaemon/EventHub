@@ -173,11 +173,34 @@ def _watch(args, store, out):
 
 
 # ---- tokens ---------------------------------------------------------------------------------------------------
-def _write_token_file(path: Path, token: str):
-    """Create `path` exclusively with mode 600 (never overwrites, never follows a symlink) and write the token to it."""
+def _write_token_file(path: Path, token: str, created: list | None = None):
+    """Create `path` exclusively with mode 600 (never overwrites, never follows a symlink) and write the token to it, fsynced.
+    `created` gets an entry once THIS call made the file (so a cleanup never touches a file it did not make)."""
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    if created is not None:
+        created.append(path)
     with os.fdopen(fd, "w") as f:
         f.write(token + "\n")
+        f.flush()
+        os.fsync(f.fileno())
+
+
+def _check_token_path(path: Path) -> Path:
+    """Refuse a path with `..` or with a symlink in any existing ancestor (judged without following links)."""
+    if ".." in path.parts:
+        raise ValueError(f"{path} contains '..'; give the real path")
+    path = Path(os.path.abspath(path))
+    for anc in [path.parent, *path.parent.parents]:
+        if os.path.islink(anc):
+            raise ValueError(f"{anc} is a symlink; give the real directory")
+    return path
+
+
+def _make_parents(parent: Path):
+    """Create the missing ancestors one by one, each 0700 whatever the umask (existing ones are left as they are)."""
+    for d in reversed([a for a in [parent, *parent.parents] if not a.exists()]):
+        d.mkdir(mode=0o700)
+        os.chmod(d, 0o700)
 
 
 USER_RE = re.compile(r"^[a-z][a-z0-9_-]{0,23}\Z")
@@ -186,19 +209,17 @@ USER_RE = re.compile(r"^[a-z][a-z0-9_-]{0,23}\Z")
 def _tokens(args, instance, clock, out):
     cmd = args.tokens_cmd
     path = None
-    if cmd == "audit" and (args.user is not None or args.json):
-        if args.user is None:
-            raise ValueError("--json needs --user NAME")
+    if cmd == "audit" and args.user is not None:
         if not USER_RE.match(args.user):
             raise ValueError("bad user name: use [a-z][a-z0-9_-]{0,23}")
     if cmd == "rotate" and args.file is not None:
         if not args.file.strip():
             raise ValueError("--file needs a path")
-        path = Path(args.file).expanduser()
+        path = _check_token_path(Path(args.file).expanduser())
         if os.path.lexists(path):
             raise ValueError(f"{path} already exists; remove it first")
     if cmd == "create" and args.file:
-        path = Path(args.file).expanduser()
+        path = _check_token_path(Path(args.file).expanduser())
         if os.path.lexists(path):
             raise ValueError(f"{path} already exists; remove it first or rotate the token")
     auth = AuthStore(instance.auth_db, clock)
@@ -214,7 +235,7 @@ def _tokens(args, instance, clock, out):
             token_id, token = auth.create(args.name, args.scopes, args.ttl, args.source, known_sources=known)
             if path:
                 try:
-                    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+                    _make_parents(path.parent)
                     _write_token_file(path, token)
                 except OSError:
                     auth.revoke(token_id)               # a token nobody holds must not stay active
@@ -237,15 +258,27 @@ def _tokens(args, instance, clock, out):
                 _, token = auth.rotate(args.name, grace)
                 out(token)
             else:
+                created, delivered = [], []
+                old_hash = auth._get(args.name)["secret_hash"]
+
                 def deliver(token):
-                    try:
-                        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-                        _write_token_file(path, token)
-                    except OSError:
-                        if path.is_file() and not path.is_symlink() and path.stat().st_size == 0:
-                            path.unlink()               # our own half-made file, never a pre-existing one (those are refused earlier)
+                    _make_parents(path.parent)
+                    _write_token_file(path, token, created)
+                    delivered.append(True)
+                try:
+                    auth.rotate(args.name, grace, deliver=deliver)
+                except BaseException as e:
+                    if created:     # only a file THIS call made is ever removed
+                        if delivered and auth._get(args.name)["secret_hash"] != old_hash:
+                            out(f"error: the outcome of the rotation is unknown (the failure came at or after the commit); "
+                                f"the token file was kept at {path}")
+                            if isinstance(e, Exception):
+                                return 1
+                            raise
+                        path.unlink(missing_ok=True)
+                    if isinstance(e, OSError):
                         raise ValueError(f"cannot write the token file {path}; nothing was rotated") from None
-                auth.rotate(args.name, grace, deliver=deliver)
+                    raise
                 out(str(path))
         elif args.user is not None:
             now = clock.now()
@@ -255,7 +288,7 @@ def _tokens(args, instance, clock, out):
                     for t in auth.list() if t.name == args.user or t.name.startswith(args.user + ".")]
             out(json.dumps(rows))
         else:
-            for r in auth.audit(failed_only=args.failed, limit=args.limit):
+            for r in auth.audit(failed_only=args.failed, limit=args.limit or 50):
                 out(f"{r.at:%Y-%m-%d %H:%M:%S} {r.event:8} {'ok ' if r.ok else 'DENY'} {r.name or '-':16} {r.detail}")
         return 0
     finally:
@@ -329,13 +362,20 @@ def build_parser():
     ta.add_argument("--failed", action="store_true")
     ta.add_argument("--user", help="list this user's tokens (names NAME or NAME.<service>) instead of the log; use with --json")
     ta.add_argument("--json", action="store_true", help="with --user: a JSON list (never a secret or hash)")
-    ta.add_argument("--limit", type=int, default=50)
+    ta.add_argument("--limit", type=int, default=None, help="rows to show (default 50)")
     return p
 
 
 def main(argv=None, out=lambda text="": print(text, flush=True), *, clock=None, sleep=time.sleep) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    if args.cmd == "tokens" and args.tokens_cmd == "audit":
+        if args.json != (args.user is not None):
+            out("usage error: tokens audit: --user NAME and --json go together")
+            return 2
+        if args.user is not None and (args.failed or args.limit is not None):
+            out("usage error: tokens audit --user NAME --json takes no --failed or --limit")
+            return 2
     try:
         instance = config.get_instance(args.instance, args.home, args.port)
     except ConfigError as e:
