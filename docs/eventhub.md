@@ -212,7 +212,7 @@ crontab. A built-in schedule table is possible later but is not planned.
 | Creation | **only at the local CLI** on the machine (file mode 600 is the gate); no admin passphrase, no network route to create or change a token, no MCP tool that touches tokens |
 
 ```
-eventhub tokens create NAME --ttl 30d [--scopes read,ack] [--source SOURCE] [--ttl 30d] [--file PATH]
+eventhub tokens create NAME --ttl 30d [--scopes read,ack] [--source SOURCE] [--file PATH]
 eventhub tokens list
 eventhub tokens revoke NAME
 eventhub tokens rotate NAME [--grace 1h]

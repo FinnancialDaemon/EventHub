@@ -3,7 +3,7 @@
   eventhub [--home DIR] [--instance NAME] [--port N] [COMMAND]
     run                                              the daemon in the foreground (the default when no command is given)
     start | stop | status                            the daemon in the background (pidfile, log file) / its state
-    tokens create NAME --ttl 30d [--scopes read,ack] [--source SOURCE] --ttl 30d [--file PATH]|list|revoke NAME|
+    tokens create NAME --ttl 30d [--scopes read,ack] [--source SOURCE] [--file PATH]|list|revoke NAME|
            rotate NAME [--grace 1h] [--file PATH]|audit [--failed] [--limit N] | audit --user NAME --json
 
     kinds list | add NAME --keys a,b --sources x,y [--watch-filtered] [--note TEXT] | disable NAME | enable NAME |
