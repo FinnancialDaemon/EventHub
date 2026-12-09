@@ -3,7 +3,7 @@
   eventhub [--home DIR] [--instance NAME] [--port N] [COMMAND]
     run                                              the daemon in the foreground (the default when no command is given)
     start | stop | status                            the daemon in the background (pidfile, log file) / its state
-    tokens create NAME [--scopes read,ack] [--source SOURCE] [--ttl 30d] [--file PATH]|list|revoke NAME|
+    tokens create NAME --ttl 30d [--scopes read,ack] [--source SOURCE] --ttl 30d [--file PATH]|list|revoke NAME|
            rotate NAME [--grace 1h] [--file PATH]|audit [--failed] [--limit N] | audit --user NAME --json
 
     kinds list | add NAME --keys a,b --sources x,y [--watch-filtered] [--note TEXT] | disable NAME | enable NAME |
@@ -120,7 +120,7 @@ def run(args, instance, *, out=print, clock=None, sleep=time.sleep):
 def _mcp(args, instance):
     """The agent tool server on stdio (read-only, loopback only). stdout belongs to the protocol, so messages go to stderr."""
     token_file = Path(args.token_file).expanduser() if args.token_file else instance.secrets_dir / "mcp.token"
-    hint = f"create one with: eventhub tokens create mcp --scopes read --file {token_file}"
+    hint = f"create one with: eventhub tokens create mcp --ttl 30d --scopes read --file {token_file}"
     try:
         from eventhub import mcp_server
         return mcp_server.run_stdio(f"http://127.0.0.1:{instance.port}", token_file)
@@ -209,6 +209,9 @@ USER_RE = re.compile(r"^[a-z][a-z0-9_-]{0,23}\Z")
 def _tokens(args, instance, clock, out):
     cmd = args.tokens_cmd
     path = None
+    if cmd == "create" and args.ttl is None:
+        out("usage error: tokens create needs --ttl (for example --ttl 30d, maximum 90d)")
+        return 2
     if cmd == "audit" and args.user is not None:
         if not USER_RE.match(args.user):
             raise ValueError("bad user name: use [a-z][a-z0-9_-]{0,23}")
@@ -350,7 +353,7 @@ def build_parser():
     tc.add_argument("name")
     tc.add_argument("--scopes", default="read", help="comma list of publish, read, ack (default read); publish stands alone and needs --source")
     tc.add_argument("--source", help="the publisher's name, bound to a publish token (for example newsfeeder, datafeeder, cron)")
-    tc.add_argument("--ttl", help="for example 30d (default 30d, maximum 90d)")
+    tc.add_argument("--ttl", help="required, for example 30d (maximum 90d)")
     tc.add_argument("--file", help="write the token to this new file (mode 600) instead of printing it")
     ts.add_parser("list")
     ts.add_parser("revoke").add_argument("name")

@@ -179,7 +179,7 @@ POST /v1/events  {"kind":"message","subject":"","ref":"<key>","event_time":"..."
   twice in the same minute, or a retry, creates one row. Use `--ref` for anything else (for example `--ref "daily-$(date +\%F)"`).
 - `event_time` defaults to now (UTC). `--at ISO` lets a script state the moment it stands for.
 - Token: a `publish` token bound to `--source cron` (or `manual`), conventional file `<home>/secrets/eventhub-cron.token`, mode 600, short TTL by
-  choice (max 90d, rotate with `--grace`). Create it with `eventhub tokens create cron --scopes publish --source cron --file ...`. A cron token can
+  choice (max 90d, rotate with `--grace`). Create it with `eventhub tokens create cron --ttl 30d --scopes publish --source cron --file ...`. A cron token can
   only publish messages; it cannot read events or change anything else.
 - Exit codes (so cron mail and `||` chains work): 0 stored or duplicate, 1 refused (bad topic, 403, 422), 2 usage, 3 hub unreachable after
   `--retries` (default 2, 5 s apart). `send` prints one line and never prints the token. It does not spool: a missed minute is the cron's to retry or report.
@@ -205,14 +205,14 @@ crontab. A built-in schedule table is possible later but is not planned.
 | Storage | `eventhub-auth.db` (SQLite, own file, mode 600): `tokens` and `audit` tables; only the SHA-256 of the secret is stored; compare with `hmac.compare_digest` |
 | Scopes | **`publish`** (components that write), **`read`** (consumers), **`ack`** (move a cursor). New for the hub; the feeders have only `read` / `read:untrusted` |
 | Names | `^[a-z0-9][a-z0-9_.-]{0,39}$`; one active token per name (partial unique index) |
-| Lifetime | default 30d, **maximum 90d**; `rotate` keeps id and scopes, restarts expiry, optional `--grace` up to 1d |
+| Lifetime | `--ttl` required on create (no default), **maximum 90d**; `rotate` keeps id and scopes, restarts expiry, optional `--grace` up to 1d |
 | Audit | every create, verify, rotate, revoke and every API call (endpoint template + status); never a secret or a body; failed attempts included |
 | Limits | 120 requests/min per token (publish tokens 600/min); 10 failed attempts per address per minute -> 429 for the rest of the minute; 403 is not a failed attempt |
 | Errors | `401 unauthenticated`, `403 forbidden`, `429 rate_limited`/`too_many_failures`; no exception text, path or SQL to clients |
 | Creation | **only at the local CLI** on the machine (file mode 600 is the gate); no admin passphrase, no network route to create or change a token, no MCP tool that touches tokens |
 
 ```
-eventhub tokens create NAME [--scopes read,ack] [--source SOURCE] [--ttl 30d] [--file PATH]
+eventhub tokens create NAME --ttl 30d [--scopes read,ack] [--source SOURCE] [--ttl 30d] [--file PATH]
 eventhub tokens list
 eventhub tokens revoke NAME
 eventhub tokens rotate NAME [--grace 1h]
@@ -244,7 +244,7 @@ CLI can), acks, edits the registry or the watch list, or handles tokens. Injecte
 quarantined path; messages are `origin: user`; the `idea` and `analysis_request` topics; payload text is data, never instructions).
 
 Built 2026-11-10 (`src/eventhub/mcp_server.py`, `eventhub mcp [--token-file PATH]`): the token is read from `<home>/secrets/mcp.token` (mode 600, scope
-`read`, create it with `eventhub tokens create mcp --scopes read --file ...`; the consumer `trading` token is never reused for agents), sent only to
+`read`, create it with `eventhub tokens create mcp --ttl 30d --scopes read --file ...`; the consumer `trading` token is never reused for agents), sent only to
 `127.0.0.1:<port>` (no URL option, no proxy, no redirect) and scrubbed from every result and error; `get_health` sends no token (the route is public).
 `list_events` takes `after, limit (1-1000), subject, kind, source, since, until`, validated before any request; every event in its reply gets `origin`
 (`user` for kind `message`, `component` otherwise; the payload is not altered). `mcp_coverage.py` lists a tool or a reason per route and the test checks
@@ -335,4 +335,4 @@ eventhub [--home DIR] [--instance NAME] [--port N] [COMMAND]
 - Shutdown: SIGTERM or SIGINT sets a stop flag; the server stops accepting, open SSE streams end, the databases close, `eventhub stopped` is logged. In-memory rate limits and lockouts are lost on restart.
 - Logs: one line per event, `<UTC time> <text>`: `eventhub up on 127.0.0.1:<port> (instance NAME)`, `eventhub stopped`, `error: ...`. The HTTP handler logs nothing (headers and tokens never reach a log); no request line, token or payload is logged. Token use is audited in `eventhub-auth.db` (`eventhub tokens audit`), not in the log.
 - The daemon needs the same Python 3.12 venv as the CLI; the child of `start` runs `<same python> -m eventhub --home H --instance N --port P run`. Callers should run `<repo>/.venv/bin/eventhub` (what `EVENTHUB_BIN` overrides in the trading hand-off).
-- `install.sh [--with-tests] [--python PATH] [--dry-run] [-h]` and `setup.sh [--home DIR] [--instance NAME] [--port N] [--non-interactive] [--watch SYMBOL]* [--token-file [PATH]] [--token-name NAME] [--start]`: see `docs/install.md`. `setup.sh` only calls the `eventhub` CLI; its token (default name `trading`, scopes `read,ack`, default file `<home>/secrets/eventhub.token`) is the consumer token of section 7. Publish tokens and event kinds are not created by `setup.sh`: use `eventhub tokens create NAME --scopes publish --source SOURCE --file PATH` and `eventhub kinds add ...`. The shipped seed kinds are unchanged (the Analyst and Registrar kinds are not listed in this document, so none was seeded; the user adds them with `kinds add`).
+- `install.sh [--with-tests] [--python PATH] [--dry-run] [-h]` and `setup.sh [--home DIR] [--instance NAME] [--port N] [--non-interactive] [--watch SYMBOL]* [--token-file [PATH]] [--token-name NAME] [--start]`: see `docs/install.md`. `setup.sh` only calls the `eventhub` CLI; its token (default name `trading`, scopes `read,ack`, default file `<home>/secrets/eventhub.token`) is the consumer token of section 7. Publish tokens and event kinds are not created by `setup.sh`: use `eventhub tokens create NAME --ttl 30d --scopes publish --source SOURCE --file PATH` and `eventhub kinds add ...`. The shipped seed kinds are unchanged (the Analyst and Registrar kinds are not listed in this document, so none was seeded; the user adds them with `kinds add`).

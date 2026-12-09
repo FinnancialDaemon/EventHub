@@ -40,13 +40,13 @@ no partial change.
 | Step flag (repeatable ones marked *) | CLI call |
 |---|---|
 | `--watch SYMBOL` * | `watch add SYMBOL` (upper-cased; letters, digits and `. _ = ^ / : -`, at most 64) |
-| `--token-file [PATH]`, `--token-name NAME` | `tokens create NAME --scopes read,ack --file PATH`; name default `trading`, path default `<home>/secrets/eventhub.token`; an existing file is never overwritten (the step is skipped with a message) |
+| `--token-file [PATH]`, `--token-name NAME` | `tokens create NAME --ttl 30d --scopes read,ack --file PATH`; name default `trading`, path default `<home>/secrets/eventhub.token`; an existing file is never overwritten (the step is skipped with a message) |
 | `--start` | `start`, then checks `GET /v1/health` |
-| `--register-mcp` / `--register-mcp-run` | prints `claude mcp add eventhub -- <abs>/.venv/bin/eventhub [--home .. --instance ..] mcp`; the `-run` form also executes it when `claude` is on PATH. The command has no `--token-file`: the server reads `<home>/secrets/mcp.token` (scope `read`), which the wizard does not create (it prints the `eventhub tokens create mcp --scopes read --file ...` command when the file is missing); the consumer token is never reused for agents |
+| `--register-mcp` / `--register-mcp-run` | prints `claude mcp add eventhub -- <abs>/.venv/bin/eventhub [--home .. --instance ..] mcp`; the `-run` form also executes it when `claude` is on PATH. The command has no `--token-file`: the server reads `<home>/secrets/mcp.token` (scope `read`), which the wizard does not create (it prints the `eventhub tokens create mcp --ttl 30d --scopes read --file ...` command when the file is missing); the consumer token is never reused for agents |
 
 Not offered: `--collect-once` (the hub fetches nothing), `--publish-token`, cron or manual message tokens (the person creates them at the CLI). Event kinds and publish tokens
 are the user's and are made with the CLI: `eventhub kinds add NAME --keys a,b --sources SOURCE`,
-`eventhub tokens create NAME --scopes publish --source SOURCE --file PATH`.
+`eventhub tokens create NAME --ttl 30d --scopes publish --source SOURCE --file PATH`.
 
 The token is written to its file (mode 600) and never printed. The wizard ends with `eventhub status`, the kind registry
 and the watch list, and the exact commands to run the daemon.

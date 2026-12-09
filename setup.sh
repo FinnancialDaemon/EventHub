@@ -22,7 +22,7 @@ Steps (each repeatable flag may be given several times):
   --register-mcp-run           also run it, if `claude` is on PATH
   -h, --help                   this text
 
-Event kinds and publish tokens are not set here: see `eventhub kinds` and `eventhub tokens create --scopes publish --source NAME`.
+Event kinds and publish tokens are not set here: see `eventhub kinds` and `eventhub tokens create NAME --ttl 30d --scopes publish --source NAME`.
 USAGE
 }
 
@@ -128,7 +128,7 @@ if [ "$TOKEN_REQ" -eq 1 ]; then
   if [ -e "$TOKEN_FILE" ]; then
     echo "skipped: $TOKEN_FILE already exists (never overwritten; remove it or use 'tokens rotate' to renew)"
   else
-    eh tokens create "$TOKEN_NAME" --scopes read,ack --file "$TOKEN_FILE"
+    eh tokens create "$TOKEN_NAME" --ttl 30d --scopes read,ack --file "$TOKEN_FILE"
   fi
 fi
 
@@ -159,7 +159,7 @@ if [ "$REG" -eq 1 ]; then
   step "register the MCP server"
   echo "command: claude mcp add eventhub -- $EH_BIN ${MCP_ARGS[*]}"
   if ! "$VENV/bin/python" -c 'import mcp' >/dev/null 2>&1; then echo "note: the mcp package is not installed in .venv (./install.sh without --no-mcp)"; fi
-  if [ ! -e "$MCP_TOKEN" ]; then echo "note: $MCP_TOKEN does not exist yet; create it: $BIN_CMD tokens create mcp --scopes read --file $MCP_TOKEN"; fi
+  if [ ! -e "$MCP_TOKEN" ]; then echo "note: $MCP_TOKEN does not exist yet; create it: $BIN_CMD tokens create mcp --ttl 30d --scopes read --file $MCP_TOKEN"; fi
   if [ "$REG_RUN" -eq 1 ]; then
     if command -v claude >/dev/null 2>&1; then claude mcp add eventhub -- "$EH_BIN" "${MCP_ARGS[@]}"
     else echo "claude is not on PATH; run the command above where it is installed"; fi
@@ -174,8 +174,8 @@ echo
 echo "Next commands:"
 echo "  run the daemon:   $BIN_CMD start        (stop: $BIN_CMD stop; foreground: $BIN_CMD run)"
 echo "  register a kind:  $BIN_CMD kinds add NAME --keys a,b --sources SOURCE"
-echo "  publish token:    $BIN_CMD tokens create NAME --scopes publish --source SOURCE --file PATH"
-echo "  agent token:      $BIN_CMD tokens create mcp --scopes read --file $MCP_TOKEN"
+echo "  publish token:    $BIN_CMD tokens create NAME --ttl 30d --scopes publish --source SOURCE --file PATH"
+echo "  agent token:      $BIN_CMD tokens create mcp --ttl 30d --scopes read --file $MCP_TOKEN"
 echo "  send a message:   $BIN_CMD send TOPIC --text TEXT     (needs a cron/manual publish token)"
 echo "  read events:      curl -H \"Authorization: Bearer \$TOKEN\" http://127.0.0.1:$PORT/v1/events"
 echo "  re-run this wizard any time: ./setup.sh"

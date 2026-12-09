@@ -358,5 +358,5 @@ def test_real_stdio_subprocess_serves_the_tools(live, tmp_path, temp_home):
 def test_the_subcommand_explains_a_missing_token_file_without_a_traceback(temp_home):
     r = subprocess.run([sys.executable, "-m", "eventhub", "--home", str(temp_home), "mcp"], capture_output=True, text=True, timeout=30,
                        env={**os.environ, "PYTHONPATH": str(Path(mcp_server.__file__).parents[1])})
-    assert r.returncode == 1 and "Traceback" not in r.stderr and "eventhub tokens create mcp --scopes read --file" in r.stderr
+    assert r.returncode == 1 and "Traceback" not in r.stderr and "eventhub tokens create mcp --ttl 30d --scopes read --file" in r.stderr
     assert r.stdout == ""
