@@ -209,7 +209,7 @@ USER_RE = re.compile(r"^[a-z][a-z0-9_-]{0,23}\Z")
 def _tokens(args, instance, clock, out):
     cmd = args.tokens_cmd
     path = None
-    if cmd == "create" and args.ttl is None:
+    if cmd == "create" and not (args.ttl or "").strip():
         out("usage error: tokens create needs --ttl (for example --ttl 30d, maximum 90d)")
         return 2
     if cmd == "audit" and args.user is not None:
