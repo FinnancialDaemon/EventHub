@@ -235,7 +235,7 @@ def _tokens(args, instance, clock, out):
                     known = events.registered_sources()
                 finally:
                     events.close()
-            token_id, token = auth.create(args.name, args.scopes, args.ttl, args.source, known_sources=known)
+            token_id, token = auth.create(args.name, args.scopes, ttl=args.ttl, source=args.source, known_sources=known)
             if path:
                 try:
                     _make_parents(path.parent)

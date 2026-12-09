@@ -116,9 +116,9 @@ def test_read_tokens_need_no_registry_and_do_not_create_events_db(cli, inst):
 def test_auth_store_checks_known_sources_when_given(tmp_path):
     a = AuthStore(tmp_path / "a.db", FakeClock())
     with pytest.raises(AuthError, match="registered kind"):
-        a.create("p", ["publish"], source="x", known_sources={"cron"})
-    a.create("p", ["publish"], source="cron", known_sources={"cron"})
-    a.create("r", ["read"], known_sources=set())                            # not a publish token: unaffected
+        a.create("p", ["publish"], ttl="30d", source="x", known_sources={"cron"})
+    a.create("p", ["publish"], ttl="30d", source="cron", known_sources={"cron"})
+    a.create("r", ["read"], ttl="30d", known_sources=set())                            # not a publish token: unaffected
 
 
 # ---- step 2 follow-ups ------------------------------------------------------------------------------------------

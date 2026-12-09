@@ -15,6 +15,7 @@ Siblings (own repos, same conventions): DataFeeder, NewsFeeder, InfraSetup, Regi
   are the user's, set only at the CLI and stored in `events.db`, never constants in code. Shipped seeds are labelled "example, not a recommendation".
 - **No outside text:** payloads carry ids, times and URLs only; keys come from the kind registry; strings are capped at 512 characters. The one free-text
   field is a user-written `message.text`, labelled `origin: user`.
+- **Response envelope:** every pull-REST JSON body (success and error) carries `as_of` and `"quality": "n/a"`; SSE frames do not. **Token lifetime:** `AuthStore.create` requires `ttl` (keyword-only, no default anywhere), maximum 90d.
 - **No write path for agents:** no REST route or MCP tool changes the registry, the watch list, settings or tokens. MCP is read-only; agents hold no `publish` scope.
 - **Tokens:** `eh_<id>_<secret>`, SHA-256 only, created only at the local CLI, scopes `publish` / `read` / `ack`, same tool and limits as the feeders
   (max 90 days, rotation with grace, audit). A publisher's `source` is bound to its token and limited to the kinds that name it. Secrets never in a log, error or output.

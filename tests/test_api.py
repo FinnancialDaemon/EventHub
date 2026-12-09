@@ -379,3 +379,39 @@ def test_subjectless_kind_over_rest_publish_dedupe_and_filters(hub, tokens):
     assert [(r["ref"], r["subject"], r["source"]) for r in rows] == [("a1", "", "registrar"), ("a2", "", "registrar")]
     rows = hub.request("GET", "/v1/events?source=registrar", tokens["read"])[1]["events"]
     assert len(rows) == 2 and len(hub.request("GET", "/v1/events?source=newsfeeder", tokens["read"])[1]["events"]) == 1
+
+
+# ---- quality -----------------------------------------------------------------------------------------------------
+def test_every_pull_rest_json_response_carries_quality_na(hub, tokens):
+    """Events are not provider market data: every JSON body, success or error, says `"quality": "n/a"`."""
+    hub.request("POST", "/v1/events", tokens["pub"], fact())
+    calls = [("GET", "/v1/health", None), ("GET", "/v1/events", "read"), ("GET", "/v1/cursor", "read"),
+             ("POST", "/v1/cursor", "ack"), ("GET", "/v1/kinds", "read"), ("GET", "/v1/watch", "read"),
+             ("POST", "/v1/events", "pub"),
+             ("GET", "/v1/events", None), ("GET", "/v1/events", "ack"), ("GET", "/v1/nope", None),
+             ("DELETE", "/v1/events", "read"), ("GET", "/v1/events?bogus=1", "read"), ("POST", "/v1/events", "cron")]
+    for method, path, who in calls:
+        status, body = hub.request(method, path, tokens[who] if who else None, {} if method == "POST" else None)
+        assert body["quality"] == "n/a" and "as_of" in body, (method, path, status, body)
+    assert {s for s in [hub.request(m, p, tokens[w] if w else None, {} if m == "POST" else None)[0] for m, p, w in calls]} >= {200, 401, 403, 404, 405, 422}
+
+
+def test_quality_on_real_server_error_bodies_and_stream_frames_unchanged(hub, tokens):
+    import http.client
+    hub.serve()
+    c = http.client.HTTPConnection("127.0.0.1", hub.port)
+    c.putrequest("POST", "/v1/events")
+    c.putheader("Content-Length", str(50 * 1024 * 1024))                                # declared too large; nothing is sent
+    c.endheaders()
+    r = c.getresponse()
+    assert r.status == 413 and json.loads(r.read())["quality"] == "n/a"
+    c.close()
+    hub.request("POST", "/v1/events", tokens["pub"], fact())
+    c = http.client.HTTPConnection("127.0.0.1", hub.port)
+    c.request("GET", "/v1/events/stream?after=0", headers={"Authorization": f"Bearer {tokens['read']}"})
+    r = c.getresponse()
+    frame = r.fp.readline().decode()
+    while not frame.startswith("data:"):
+        frame = r.fp.readline().decode()
+    assert "quality" not in json.loads(frame[5:])                                      # SSE frames are not changed
+    c.close()

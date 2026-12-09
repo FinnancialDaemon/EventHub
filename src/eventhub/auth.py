@@ -28,7 +28,7 @@ PREFIX = "eh"
 SCHEMA_VERSION = 1
 SCOPES = frozenset({"publish", "read", "ack"})
 DAY = timedelta(days=1)
-MAX_TTL, DEFAULT_TTL = 90 * DAY, 30 * DAY
+MAX_TTL = 90 * DAY
 MAX_GRACE = DAY                       # an old secret never outlives a rotation by more than this
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_.-]{0,39}\Z")
 SOURCE_RE = NAME_RE                   # a publisher's name has the same shape as a token name
@@ -186,7 +186,7 @@ class AuthStore:
         return row
 
     # ---- operations ----------------------------------------------------------------------
-    def create(self, name, scopes=("read",), ttl=None, source=None, known_sources=None):
+    def create(self, name, scopes=("read",), *, ttl, source=None, known_sources=None):
         """Create a token. Returns (id, token_string); the string is shown once and never stored. `known_sources`, when given,
         is the set of publisher names the kind registry names (the caller reads it from the store): a publish token's source
         must be in it."""
@@ -215,7 +215,9 @@ class AuthStore:
         elif source is not None:
             deny("a source only makes sense on a publish token")
         try:
-            ttl = DEFAULT_TTL if ttl is None else parse_ttl(ttl)
+            if ttl is None:
+                raise AuthError("ttl is required (no default; maximum 90d)")
+            ttl = parse_ttl(ttl)
         except AuthError as e:
             deny(str(e))
         if ttl > MAX_TTL:

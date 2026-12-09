@@ -97,8 +97,8 @@ def test_publish_and_list_over_http(inst):
         s = EventStore(inst.events_db, SystemClock())
         s.add_kind("note", ["k"], ["tester"], False, "")
         s.close()
-        pub = a.create("pub", ["publish"], source="tester")[1]
-        rd = a.create("rd", ["read"])[1]
+        pub = a.create("pub", ["publish"], ttl="30d", source="tester")[1]
+        rd = a.create("rd", ["read"], ttl="30d")[1]
         st, body = get(d.port, "/v1/events", pub, "POST",
                        {"events": [{"kind": "note", "subject": "", "ref": "r1", "event_time": "2026-01-05T14:00:00Z", "payload": {"k": "v"}}]})
         assert st == 200 and body["stored"] == 1, body
@@ -171,7 +171,7 @@ def test_read_pid(inst):
 
 def test_log_lines_have_no_secret_and_a_timestamp(inst, capsys):
     a = AuthStore(inst.auth_db, SystemClock())
-    token = a.create("rd", ["read"])[1]
+    token = a.create("rd", ["read"], ttl="30d")[1]
     a.close()
     # the real sink (no `out` given): send a bad and a good request, and look at what was printed
     box = {}

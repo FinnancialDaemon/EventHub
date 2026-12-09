@@ -26,7 +26,7 @@ def dump_all(path):
 
 def test_token_shape_and_verify(env):
     _, a = env
-    _, token = a.create("waker", ["read", "ack"])
+    _, token = a.create("waker", ["read", "ack"], ttl="30d")
     prefix, tid, secret = token.split("_")
     assert prefix == "eh" and len(tid) == 16 and len(secret) == 64
     info = a.verify(token, "read")
@@ -36,7 +36,7 @@ def test_token_shape_and_verify(env):
 
 def test_audit_never_holds_the_secret(env):
     _, a = env
-    _, token = a.create("waker")
+    _, token = a.create("waker", ttl="30d")
     a.verify(token, "read")
     with pytest.raises(AuthError):
         a.verify(token, "publish")
@@ -48,33 +48,35 @@ def test_audit_never_holds_the_secret(env):
 
 def test_unknown_scope_bad_name_and_ttl_refused(env):
     _, a = env
-    for kwargs in ({"name": "x", "scopes": ["admin"]}, {"name": "x", "scopes": ["read:untrusted"]}, {"name": "x", "scopes": []},
-                   {"name": "Bad Name"}, {"name": "x", "ttl": "91d"}, {"name": "x", "ttl": "0d"}, {"name": "x", "ttl": "abc"},
+    for kwargs in ({"name": "x", "scopes": ["admin"], "ttl": "30d"}, {"name": "x", "scopes": ["read:untrusted"], "ttl": "30d"},
+                   {"name": "x", "scopes": [], "ttl": "30d"}, {"name": "Bad Name", "ttl": "30d"}, {"name": "x", "ttl": None}, {"name": "x", "ttl": "91d"}, {"name": "x", "ttl": "0d"}, {"name": "x", "ttl": "abc"},
                    {"name": "x", "ttl": "99999999999999d"}):
         with pytest.raises(AuthError):
             a.create(**kwargs)
     assert a.list() == []
-    assert [r.ok for r in a.audit()] == [False] * 8
+    assert [r.ok for r in a.audit()] == [False] * 9
 
 
-def test_max_ttl_is_exactly_90_days_default_30(env):
+def test_max_ttl_is_exactly_90_days_and_ttl_is_required(env):
     clock, a = env
     a.create("max", ttl="90d")
-    a.create("dflt")
+    with pytest.raises(TypeError):
+        a.create("dflt")                             # the library has no default lifetime
+    with pytest.raises(TypeError):
+        a.create("dflt", ["read"])
     by = {t.name: t for t in a.list()}
+    assert "dflt" not in by
     assert by["max"].expires_at - by["max"].created_at == timedelta(days=90)
-    assert by["dflt"].expires_at - by["dflt"].created_at == timedelta(days=30)
-    assert parse_ttl("12h") == timedelta(hours=12) and parse_ttl("90m") == timedelta(minutes=90)
 
 
 def test_publish_needs_a_source_and_cannot_read_or_ack(env):
     _, a = env
     with pytest.raises(AuthError, match="source"):
-        a.create("pub", ["publish"])
+        a.create("pub", ["publish"], ttl="30d")
     for other in ("read", "ack"):
         with pytest.raises(AuthError, match="publish"):
-            a.create("pub", ["publish", other], source="cron")
-    _, token = a.create("pub", ["publish"], source="cron")
+            a.create("pub", ["publish", other], source="cron", ttl="30d")
+    _, token = a.create("pub", ["publish"], source="cron", ttl="30d")
     info = a.verify(token, "publish")
     assert info.source == "cron" and info.scopes == ("publish",)
     for scope in ("read", "ack"):
@@ -85,22 +87,22 @@ def test_publish_needs_a_source_and_cannot_read_or_ack(env):
 def test_source_only_on_publish_tokens_and_must_be_a_name(env):
     _, a = env
     with pytest.raises(AuthError, match="source"):
-        a.create("r", ["read"], source="cron")
+        a.create("r", ["read"], source="cron", ttl="30d")
     for bad in ("Cron", "", "a b", "x" * 41, "../x"):
         with pytest.raises(AuthError, match="source"):
-            a.create("p", ["publish"], source=bad)
+            a.create("p", ["publish"], source=bad, ttl="30d")
 
 
 def test_a_reader_cannot_publish(env):
     _, a = env
-    _, token = a.create("r", ["read", "ack"])
+    _, token = a.create("r", ["read", "ack"], ttl="30d")
     with pytest.raises(AuthError, match="missing scope: publish"):
         a.verify(token, "publish")
 
 
 def test_wrong_secret_expiry_revoke_and_foreign_tokens(env):
     clock, a = env
-    _, token = a.create("a", ["read"], "1d")
+    _, token = a.create("a", ["read"], ttl="1d")
     secret = token.split("_", 2)[2]
     with pytest.raises(AuthError, match="invalid"):
         a.verify(token[:-1] + ("0" if token[-1] != "0" else "1"))
@@ -110,7 +112,7 @@ def test_wrong_secret_expiry_revoke_and_foreign_tokens(env):
     clock.advance(days=2)
     with pytest.raises(AuthError, match="expired"):
         a.verify(token)
-    _, t2 = a.create("b")
+    _, t2 = a.create("b", ttl="30d")
     a.revoke("b")
     with pytest.raises(AuthError, match="revoked"):
         a.verify(t2)
@@ -120,17 +122,17 @@ def test_wrong_secret_expiry_revoke_and_foreign_tokens(env):
 
 def test_one_active_token_per_name_but_a_revoked_name_can_be_reused(env):
     _, a = env
-    a.create("x")
+    a.create("x", ttl="30d")
     with pytest.raises(AuthError, match="exists"):
-        a.create("x")
+        a.create("x", ttl="30d")
     a.revoke("x")
-    a.create("x")
+    a.create("x", ttl="30d")
     assert [t.status(FakeClock().now()) for t in a.list()] == ["revoked", "active"]
 
 
 def test_rotate_keeps_id_scopes_source_and_restarts_expiry(env):
     clock, a = env
-    tid, old = a.create("p", ["publish"], "10d", source="newsfeeder")
+    tid, old = a.create("p", ["publish"], ttl="10d", source="newsfeeder")
     clock.advance(days=6)
     tid2, new = a.rotate("p")
     assert tid2 == tid and new != old and new.startswith(f"eh_{tid}_")
@@ -142,7 +144,7 @@ def test_rotate_keeps_id_scopes_source_and_restarts_expiry(env):
 
 def test_rotate_with_grace(env):
     clock, a = env
-    _, old = a.create("a")
+    _, old = a.create("a", ttl="30d")
     _, new = a.rotate("a", timedelta(hours=1))
     assert a.verify(new).name == "a" and a.verify(old).name == "a"
     clock.advance(hours=2)
@@ -158,7 +160,7 @@ def test_rotate_with_grace(env):
 
 def test_rotate_a_revoked_or_unknown_token_is_refused(env):
     _, a = env
-    a.create("a")
+    a.create("a", ttl="30d")
     a.revoke("a")
     with pytest.raises(AuthError, match="revoked"):
         a.rotate("a")
@@ -168,7 +170,7 @@ def test_rotate_a_revoked_or_unknown_token_is_refused(env):
 
 def test_audit_records_every_operation_and_failures_filter(env):
     clock, a = env
-    _, token = a.create("a")
+    _, token = a.create("a", ttl="30d")
     a.verify(token)
     a.rotate("a")
     with pytest.raises(AuthError):
@@ -183,7 +185,7 @@ def test_audit_records_every_operation_and_failures_filter(env):
 
 def test_audit_call_and_denied_record_endpoint_and_status_only(env):
     _, a = env
-    _, token = a.create("a")
+    _, token = a.create("a", ttl="30d")
     info = a.verify(token, "read")
     a.audit_call(info, "GET /v1/events", 200)
     with pytest.raises(AuthError) as e:
@@ -195,16 +197,16 @@ def test_audit_call_and_denied_record_endpoint_and_status_only(env):
 
 def test_a_secret_pasted_as_a_name_never_reaches_the_audit(env, tmp_path):
     _, a = env
-    _, token = a.create("a")
+    _, token = a.create("a", ttl="30d")
     with pytest.raises(AuthError):
-        a.create(token)                             # somebody pastes a token where the name goes
+        a.create(token, ttl="30d")                             # somebody pastes a token where the name goes
     a.close()
     assert token.split("_", 2)[2] not in dump_all(tmp_path / "a.db")
 
 
 def test_the_token_file_is_private_and_stores_no_secret(env, tmp_path):
     _, a = env
-    _, token = a.create("x")
+    _, token = a.create("x", ttl="30d")
     _, rotated = a.rotate("x", timedelta(hours=1))
     a.close()
     assert ((tmp_path / "a.db").stat().st_mode & 0o777) == 0o600
@@ -216,7 +218,7 @@ def test_the_token_file_is_private_and_stores_no_secret(env, tmp_path):
 def test_only_a_sha256_of_the_secret_is_stored(env, tmp_path):
     import hashlib
     _, a = env
-    _, token = a.create("x")
+    _, token = a.create("x", ttl="30d")
     a.close()
     row = sqlite3.connect(tmp_path / "a.db").execute("SELECT secret_hash FROM tokens").fetchone()
     assert row[0] == hashlib.sha256(token.split("_", 2)[2].encode()).hexdigest()
@@ -234,6 +236,6 @@ def test_unknown_schema_version_is_refused(tmp_path):
 def test_reopening_keeps_tokens(tmp_path):
     clock = FakeClock()
     a = AuthStore(tmp_path / "sub" / "a.db", clock)
-    _, token = a.create("x", ["read"])
+    _, token = a.create("x", ["read"], ttl="30d")
     a.close()
     assert AuthStore(tmp_path / "sub" / "a.db", clock).verify(token, "read").name == "x"
