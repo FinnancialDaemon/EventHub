@@ -471,7 +471,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _send(self, status, body, headers=None):
         if isinstance(body, dict):
-            body = {"quality": QUALITY, **body}
+            body = {"as_of": self.server.app.ctx.clock.now().isoformat(), "quality": QUALITY, **body}
         data = json.dumps(body, default=str).encode()
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
@@ -479,7 +479,18 @@ class Handler(BaseHTTPRequestHandler):
         for k, v in (headers or {}).items():
             self.send_header(k, v)
         self.end_headers()
-        self.wfile.write(data)
+        if self.command != "HEAD":
+            self.wfile.write(data)
+
+    def send_error(self, code, message=None, explain=None):  # stdlib's HTML 4xx/5xx page becomes the JSON envelope
+        self.close_connection = True
+        self.request_version = "HTTP/1.1"               # stdlib leaves HTTP/0.9 (no status line) on a request it could not parse
+        try:
+            self._send(code, {"code": "bad_request" if code < 500 else "unsupported",
+                              "reason": message or self.responses.get(code, ("error",))[0], "rule": "eventhub http"},
+                       {"Connection": "close"})
+        except OSError:
+            pass
 
     def handle_one_request(self):
         try:

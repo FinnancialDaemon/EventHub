@@ -396,6 +396,46 @@ def test_every_pull_rest_json_response_carries_quality_na(hub, tokens):
     assert {s for s in [hub.request(m, p, tokens[w] if w else None, {} if m == "POST" else None)[0] for m, p, w in calls]} >= {200, 401, 403, 404, 405, 422}
 
 
+def test_quality_on_valid_post_200_and_rate_limit_429(make_hub):
+    hub = make_hub(rate_per_minute=1, publish_rate_per_minute=1)
+    pub = hub.token("p", ["publish"], source="cron")
+    status, body = hub.request("POST", "/v1/events", pub, fact("message", "q1", payload={"topic": "t"}))
+    assert status == 200 and body["quality"] == "n/a" and "as_of" in body
+    status, body = hub.request("POST", "/v1/events", pub, fact("message", "q2", payload={"topic": "t"}))
+    assert status == 429 and body["quality"] == "n/a" and "as_of" in body
+
+
+def _raw(port, data):
+    import socket
+    s = socket.create_connection(("127.0.0.1", port), timeout=5)
+    s.sendall(data)
+    out = b""
+    while True:
+        chunk = s.recv(65536)
+        if not chunk:
+            break
+        out += chunk
+    s.close()
+    head, _, body = out.partition(b"\r\n\r\n")
+    return int(head.split()[1]), head, body
+
+
+def test_real_socket_400_and_stdlib_errors_are_json_with_quality_and_as_of(hub):
+    port = hub.serve()
+    for raw, want in ((b"POST /v1/events HTTP/1.1\r\nHost: x\r\nContent-Length: -5\r\nConnection: close\r\n\r\n", 400),
+                      (b"OPTIONS /v1/events HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n", 501),
+                      (b"GARBAGE x y\r\n\r\n", 400),
+                      (b"GET /v1/health HTTP/9.9\r\nHost: x\r\nConnection: close\r\n\r\n", 505),
+                      (b"GET /" + b"a" * 70000 + b" HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n", 414)):
+        status, head, body = _raw(port, raw)
+        assert status == want, (raw[:30], head)
+        assert b"application/json" in head, head
+        parsed = json.loads(body)
+        assert parsed["quality"] == "n/a" and "as_of" in parsed and "code" in parsed, parsed
+    status, head, body = _raw(port, b"HEAD /v1/health HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+    assert status == 501 and body == b""
+
+
 def test_quality_on_real_server_error_bodies_and_stream_frames_unchanged(hub, tokens):
     import http.client
     hub.serve()

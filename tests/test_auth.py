@@ -239,3 +239,9 @@ def test_reopening_keeps_tokens(tmp_path):
     _, token = a.create("x", ["read"], ttl="30d")
     a.close()
     assert AuthStore(tmp_path / "sub" / "a.db", clock).verify(token, "read").name == "x"
+
+
+def test_ttl_none_says_ttl_is_required(env):
+    _, a = env
+    with pytest.raises(AuthError, match="ttl is required"):
+        a.create("x", ttl=None)
