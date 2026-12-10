@@ -249,7 +249,7 @@ def test_setup_register_mcp_prints_command(ready, senv, tmp_path):
     line = next(x for x in r.stdout.splitlines() if x.startswith("command: claude mcp add eventhub --"))
     assert line == f"command: claude mcp add eventhub -- {ready}/.venv/bin/eventhub --home {home} --instance paper mcp"
     assert "--token-file" not in line                                  # the default <home>/secrets/mcp.token; never the consumer token
-    assert f"{home}/secrets/mcp.token does not exist yet" in r.stdout and "tokens create mcp --scopes read --file" in r.stdout
+    assert f"{home}/secrets/mcp.token does not exist yet" in r.stdout and "tokens create mcp --ttl 30d --scopes read --file" in r.stdout
     assert not (home / "secrets").exists()                             # printing the command creates no token
 
 

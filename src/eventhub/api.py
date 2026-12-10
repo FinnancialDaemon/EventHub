@@ -45,6 +45,7 @@ POLL_SECONDS = 1.0
 MAX_STREAMS = 32
 CATCH_UP_BATCH = 500
 DEFAULT_LIMIT = 100
+QUALITY = "n/a"                     # events are not provider market data (the string DataFeeder uses where no provider applies)
 RULE = "eventhub request validation"
 INT_RE = re.compile(r"^[0-9]{1,18}\Z")
 EVENT_FIELDS = ("id", "source", "kind", "subject", "ref", "event_time", "ingest_time", "payload")
@@ -235,7 +236,7 @@ class HubApp:
         except Exception:  # noqa: BLE001 - deliberately generic: no exception text, path or SQL reaches a client
             response = Response(500, {"code": "internal_error", "reason": "internal error", "rule": "-"})
         if response.body is not None:
-            response.body = {"as_of": self.ctx.clock.now().isoformat(), **response.body}
+            response.body = {"as_of": self.ctx.clock.now().isoformat(), "quality": QUALITY, **response.body}
         response.headers.setdefault("Cache-Control", "no-store")
         return response
 
@@ -469,6 +470,8 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     def _send(self, status, body, headers=None):
+        if isinstance(body, dict):
+            body = {"as_of": self.server.app.ctx.clock.now().isoformat(), "quality": QUALITY, **body}
         data = json.dumps(body, default=str).encode()
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
@@ -476,7 +479,18 @@ class Handler(BaseHTTPRequestHandler):
         for k, v in (headers or {}).items():
             self.send_header(k, v)
         self.end_headers()
-        self.wfile.write(data)
+        if self.command != "HEAD":
+            self.wfile.write(data)
+
+    def send_error(self, code, message=None, explain=None):  # stdlib's HTML 4xx/5xx page becomes the JSON envelope
+        self.close_connection = True
+        self.request_version = "HTTP/1.1"               # stdlib leaves HTTP/0.9 (no status line) on a request it could not parse
+        try:
+            self._send(code, {"code": "bad_request" if code < 500 else "unsupported",
+                              "reason": message or self.responses.get(code, ("error",))[0], "rule": "eventhub http"},
+                       {"Connection": "close"})
+        except OSError:
+            pass
 
     def handle_one_request(self):
         try:

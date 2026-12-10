@@ -88,37 +88,37 @@ def test_empty_lists_print_nothing_but_succeed(cli):
 
 # ---- tokens --source against the registry (carry-forward from step 1) -------------------------------------------
 def test_publish_token_source_must_name_a_registered_kind(cli):
-    code, out = cli("tokens", "create", "p", "--scopes", "publish", "--source", "stranger")
+    code, out = cli("tokens", "create", "p", "--ttl", "30d", "--scopes", "publish", "--source", "stranger")
     assert code == 1 and "registered kind" in out
     assert "p " not in cli("tokens", "list")[1]
-    assert cli("tokens", "create", "p", "--scopes", "publish", "--source", "newsfeeder")[0] == 0
-    assert cli("tokens", "create", "c", "--scopes", "publish", "--source", "cron")[0] == 0
+    assert cli("tokens", "create", "p", "--ttl", "30d", "--scopes", "publish", "--source", "newsfeeder")[0] == 0
+    assert cli("tokens", "create", "c", "--ttl", "30d", "--scopes", "publish", "--source", "cron")[0] == 0
 
 
 def test_a_newly_registered_source_can_then_get_a_token(cli):
-    assert cli("tokens", "create", "r", "--scopes", "publish", "--source", "registrar")[0] == 1
+    assert cli("tokens", "create", "r", "--ttl", "30d", "--scopes", "publish", "--source", "registrar")[0] == 1
     cli("kinds", "add", "thesis_filed", "--keys", "thesis_id", "--sources", "registrar")
-    assert cli("tokens", "create", "r", "--scopes", "publish", "--source", "registrar")[0] == 0
+    assert cli("tokens", "create", "r", "--ttl", "30d", "--scopes", "publish", "--source", "registrar")[0] == 0
 
 
 def test_refused_source_is_audited_and_writes_no_file(cli, inst):
     path = inst.home / "secrets" / "p.token"
-    assert cli("tokens", "create", "p", "--scopes", "publish", "--source", "stranger", "--file", str(path))[0] == 1
+    assert cli("tokens", "create", "p", "--ttl", "30d", "--scopes", "publish", "--source", "stranger", "--file", str(path))[0] == 1
     assert not path.exists()
     assert "registered kind" in cli("tokens", "audit", "--failed")[1]
 
 
 def test_read_tokens_need_no_registry_and_do_not_create_events_db(cli, inst):
-    assert cli("tokens", "create", "w", "--scopes", "read,ack")[0] == 0
+    assert cli("tokens", "create", "w", "--ttl", "30d", "--scopes", "read,ack")[0] == 0
     assert not inst.events_db.exists()
 
 
 def test_auth_store_checks_known_sources_when_given(tmp_path):
     a = AuthStore(tmp_path / "a.db", FakeClock())
     with pytest.raises(AuthError, match="registered kind"):
-        a.create("p", ["publish"], source="x", known_sources={"cron"})
-    a.create("p", ["publish"], source="cron", known_sources={"cron"})
-    a.create("r", ["read"], known_sources=set())                            # not a publish token: unaffected
+        a.create("p", ["publish"], ttl="30d", source="x", known_sources={"cron"})
+    a.create("p", ["publish"], ttl="30d", source="cron", known_sources={"cron"})
+    a.create("r", ["read"], ttl="30d", known_sources=set())                            # not a publish token: unaffected
 
 
 # ---- step 2 follow-ups ------------------------------------------------------------------------------------------
@@ -151,7 +151,7 @@ def test_kinds_set_is_in_the_history(cli, inst):
 
 
 def test_changing_sources_does_not_revoke_existing_tokens(cli, inst):
-    token = cli("tokens", "create", "nf", "--scopes", "publish", "--source", "newsfeeder")[1].splitlines()[0]
+    token = cli("tokens", "create", "nf", "--ttl", "30d", "--scopes", "publish", "--source", "newsfeeder")[1].splitlines()[0]
     assert cli("kinds", "set", "news_item", "--sources", "other")[0] == 0
     cli("kinds", "set", "filing", "--sources", "other")
     auth = AuthStore(inst.auth_db, FakeClock())
@@ -162,7 +162,7 @@ def test_changing_sources_does_not_revoke_existing_tokens(cli, inst):
 
 def test_a_disabled_kinds_sources_still_count_for_new_tokens(cli):
     cli("kinds", "disable", "bar")
-    assert cli("tokens", "create", "df", "--scopes", "publish", "--source", "datafeeder")[0] == 0
+    assert cli("tokens", "create", "df", "--ttl", "30d", "--scopes", "publish", "--source", "datafeeder")[0] == 0
 
 
 def test_watch_multi_subject_is_all_or_nothing_in_the_cli(cli):
@@ -177,7 +177,7 @@ def test_watch_multi_subject_is_all_or_nothing_in_the_cli(cli):
 
 def test_publish_token_creation_creates_events_db(cli, inst):
     assert not inst.events_db.exists()
-    cli("tokens", "create", "c", "--scopes", "publish", "--source", "cron")
+    cli("tokens", "create", "c", "--ttl", "30d", "--scopes", "publish", "--source", "cron")
     assert inst.events_db.exists()                                              # accepted by the user (2026-11-10)
 
 

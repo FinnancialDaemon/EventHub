@@ -57,7 +57,7 @@ class Hub:
         self.port = None
 
     def token(self, name, scopes, source=None):
-        return self.auth.create(name, scopes, source=source)[1]
+        return self.auth.create(name, scopes, ttl="30d", source=source)[1]
 
     def request(self, method, path, token=None, body=None, headers=None, client="127.0.0.1"):
         h = dict(headers or {})

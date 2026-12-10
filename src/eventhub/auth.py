@@ -28,7 +28,7 @@ PREFIX = "eh"
 SCHEMA_VERSION = 1
 SCOPES = frozenset({"publish", "read", "ack"})
 DAY = timedelta(days=1)
-MAX_TTL, DEFAULT_TTL = 90 * DAY, 30 * DAY
+MAX_TTL = 90 * DAY
 MAX_GRACE = DAY                       # an old secret never outlives a rotation by more than this
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_.-]{0,39}\Z")
 SOURCE_RE = NAME_RE                   # a publisher's name has the same shape as a token name
@@ -83,6 +83,8 @@ class AuditRow:
 
 def parse_ttl(text) -> timedelta:
     """'30d', '12h' or '90m' -> timedelta."""
+    if text is None:
+        raise AuthError("ttl is required: use a number and d, h or m (for example 30d)")
     if isinstance(text, timedelta):
         ttl = text
     else:
@@ -186,7 +188,7 @@ class AuthStore:
         return row
 
     # ---- operations ----------------------------------------------------------------------
-    def create(self, name, scopes=("read",), ttl=None, source=None, known_sources=None):
+    def create(self, name, scopes=("read",), *, ttl, source=None, known_sources=None):
         """Create a token. Returns (id, token_string); the string is shown once and never stored. `known_sources`, when given,
         is the set of publisher names the kind registry names (the caller reads it from the store): a publish token's source
         must be in it."""
@@ -215,7 +217,9 @@ class AuthStore:
         elif source is not None:
             deny("a source only makes sense on a publish token")
         try:
-            ttl = DEFAULT_TTL if ttl is None else parse_ttl(ttl)
+            if ttl is None:
+                raise AuthError("ttl is required (no default; maximum 90d)")
+            ttl = parse_ttl(ttl)
         except AuthError as e:
             deny(str(e))
         if ttl > MAX_TTL:
@@ -296,9 +300,9 @@ class AuthStore:
         infos = [self._info(r) for r in self._db.execute("SELECT * FROM tokens ORDER BY created_at, name")]
         return [i for i in infos if not active_only or i.status(now) == "active"]
 
-    def rotate(self, selector, grace=timedelta(0)):
+    def rotate(self, selector, grace=timedelta(0), deliver=None):
         """New secret, same id, scopes and source; expiry restarts from now with the same lifetime. The old secret stays
-        valid for `grace`."""
+        valid for `grace`. `deliver(token)`, when given, runs inside the transaction: if it raises, nothing is committed."""
         row = self._get(selector)
         ctx = {"token_id": row["id"], "name": row["name"]}
         if row["revoked_at"] is not None:
@@ -315,7 +319,10 @@ class AuthStore:
             self._db.execute("UPDATE tokens SET secret_hash=?, prev_hash=?, prev_valid_until=?, expires_at=? WHERE id=?",
                              (_sha(secret), prev_hash, prev_until, _ts(now + lifetime), row["id"]))
             self._audit("rotate", detail=f"grace={grace}", **ctx)
-        return row["id"], f"{PREFIX}_{row['id']}_{secret}"
+            token = f"{PREFIX}_{row['id']}_{secret}"
+            if deliver is not None:
+                deliver(token)
+        return row["id"], token
 
     def revoke(self, selector):
         row = self._get(selector)

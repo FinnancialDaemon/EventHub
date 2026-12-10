@@ -3,8 +3,8 @@
   eventhub [--home DIR] [--instance NAME] [--port N] [COMMAND]
     run                                              the daemon in the foreground (the default when no command is given)
     start | stop | status                            the daemon in the background (pidfile, log file) / its state
-    tokens create NAME [--scopes read,ack] [--source SOURCE] [--ttl 30d] [--file PATH]|list|revoke NAME|
-           rotate NAME [--grace 1h]|audit [--failed] [--limit N]
+    tokens create NAME --ttl 30d [--scopes read,ack] [--source SOURCE] [--file PATH]|list|revoke NAME|
+           rotate NAME [--grace 1h] [--file PATH]|audit [--failed] [--limit N] | audit --user NAME --json
 
     kinds list | add NAME --keys a,b --sources x,y [--watch-filtered] [--note TEXT] | disable NAME | enable NAME |
            set NAME [--keys a,b] [--sources x,y] [--watch-filtered|--no-watch-filtered] [--note TEXT]
@@ -19,7 +19,9 @@ A secret is printed (or written to --file) only by `create` and `rotate`; every 
 All output goes through `out`. Exit codes: 0 done, 1 refused or failed, 2 usage.
 """
 import argparse
+import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -118,7 +120,7 @@ def run(args, instance, *, out=print, clock=None, sleep=time.sleep):
 def _mcp(args, instance):
     """The agent tool server on stdio (read-only, loopback only). stdout belongs to the protocol, so messages go to stderr."""
     token_file = Path(args.token_file).expanduser() if args.token_file else instance.secrets_dir / "mcp.token"
-    hint = f"create one with: eventhub tokens create mcp --scopes read --file {token_file}"
+    hint = f"create one with: eventhub tokens create mcp --ttl 30d --scopes read --file {token_file}"
     try:
         from eventhub import mcp_server
         return mcp_server.run_stdio(f"http://127.0.0.1:{instance.port}", token_file)
@@ -171,18 +173,56 @@ def _watch(args, store, out):
 
 
 # ---- tokens ---------------------------------------------------------------------------------------------------
-def _write_token_file(path: Path, token: str):
-    """Create `path` exclusively with mode 600 (never overwrites, never follows a symlink) and write the token to it."""
+def _write_token_file(path: Path, token: str, created: list | None = None):
+    """Create `path` exclusively with mode 600 (never overwrites, never follows a symlink) and write the token to it, fsynced.
+    `created` gets an entry once THIS call made the file (so a cleanup never touches a file it did not make)."""
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    if created is not None:
+        created.append(path)
     with os.fdopen(fd, "w") as f:
         f.write(token + "\n")
+        f.flush()
+        os.fsync(f.fileno())
+
+
+def _check_token_path(path: Path) -> Path:
+    """Refuse a path with `..` or with a symlink in any existing ancestor (judged without following links)."""
+    if ".." in path.parts:
+        raise ValueError(f"{path} contains '..'; give the real path")
+    path = Path(os.path.abspath(path))
+    for anc in [path.parent, *path.parent.parents]:
+        if os.path.islink(anc):
+            raise ValueError(f"{anc} is a symlink; give the real directory")
+    return path
+
+
+def _make_parents(parent: Path):
+    """Create the missing ancestors one by one, each 0700 whatever the umask (existing ones are left as they are)."""
+    for d in reversed([a for a in [parent, *parent.parents] if not a.exists()]):
+        d.mkdir(mode=0o700)
+        os.chmod(d, 0o700)
+
+
+USER_RE = re.compile(r"^[a-z][a-z0-9_-]{0,23}\Z")
 
 
 def _tokens(args, instance, clock, out):
     cmd = args.tokens_cmd
     path = None
+    if cmd == "create" and not (args.ttl or "").strip():
+        out("usage error: tokens create needs --ttl (for example --ttl 30d, maximum 90d)")
+        return 2
+    if cmd == "audit" and args.user is not None:
+        if not USER_RE.match(args.user):
+            raise ValueError("bad user name: use [a-z][a-z0-9_-]{0,23}")
+    if cmd == "rotate" and args.file is not None:
+        if not args.file.strip():
+            raise ValueError("--file needs a path")
+        path = _check_token_path(Path(args.file).expanduser())
+        if os.path.lexists(path):
+            raise ValueError(f"{path} already exists; remove it first")
     if cmd == "create" and args.file:
-        path = Path(args.file).expanduser()
+        path = _check_token_path(Path(args.file).expanduser())
         if os.path.lexists(path):
             raise ValueError(f"{path} already exists; remove it first or rotate the token")
     auth = AuthStore(instance.auth_db, clock)
@@ -195,10 +235,10 @@ def _tokens(args, instance, clock, out):
                     known = events.registered_sources()
                 finally:
                     events.close()
-            token_id, token = auth.create(args.name, args.scopes, args.ttl, args.source, known_sources=known)
+            token_id, token = auth.create(args.name, args.scopes, ttl=args.ttl, source=args.source, known_sources=known)
             if path:
                 try:
-                    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+                    _make_parents(path.parent)
                     _write_token_file(path, token)
                 except OSError:
                     auth.revoke(token_id)               # a token nobody holds must not stay active
@@ -216,10 +256,42 @@ def _tokens(args, instance, clock, out):
         elif cmd == "revoke":
             out(f"revoked {auth.revoke(args.name)}")
         elif cmd == "rotate":
-            _, token = auth.rotate(args.name, parse_ttl(args.grace) if args.grace else timedelta(0))
-            out(token)
+            grace = parse_ttl(args.grace) if args.grace else timedelta(0)
+            if path is None:
+                _, token = auth.rotate(args.name, grace)
+                out(token)
+            else:
+                created, delivered = [], []
+                old_hash = auth._get(args.name)["secret_hash"]
+
+                def deliver(token):
+                    _make_parents(path.parent)
+                    _write_token_file(path, token, created)
+                    delivered.append(True)
+                try:
+                    auth.rotate(args.name, grace, deliver=deliver)
+                except BaseException as e:
+                    if created:     # only a file THIS call made is ever removed
+                        if delivered and auth._get(args.name)["secret_hash"] != old_hash:
+                            out(f"error: the outcome of the rotation is unknown (the failure came at or after the commit); "
+                                f"the token file was kept at {path}")
+                            if isinstance(e, Exception):
+                                return 1
+                            raise
+                        path.unlink(missing_ok=True)
+                    if isinstance(e, OSError):
+                        raise ValueError(f"cannot write the token file {path}; nothing was rotated") from None
+                    raise
+                out(str(path))
+        elif args.user is not None:
+            now = clock.now()
+            rows = [{"name": t.name, "id": t.id, "status": t.status(now), "scopes": list(t.scopes), "source": t.source,
+                     "expires": t.expires_at.isoformat(), "calls": t.call_count,
+                     "last_used": t.last_used_at.isoformat() if t.last_used_at else None}
+                    for t in auth.list() if t.name == args.user or t.name.startswith(args.user + ".")]
+            out(json.dumps(rows))
         else:
-            for r in auth.audit(failed_only=args.failed, limit=args.limit):
+            for r in auth.audit(failed_only=args.failed, limit=args.limit or 50):
                 out(f"{r.at:%Y-%m-%d %H:%M:%S} {r.event:8} {'ok ' if r.ok else 'DENY'} {r.name or '-':16} {r.detail}")
         return 0
     finally:
@@ -281,22 +353,32 @@ def build_parser():
     tc.add_argument("name")
     tc.add_argument("--scopes", default="read", help="comma list of publish, read, ack (default read); publish stands alone and needs --source")
     tc.add_argument("--source", help="the publisher's name, bound to a publish token (for example newsfeeder, datafeeder, cron)")
-    tc.add_argument("--ttl", help="for example 30d (default 30d, maximum 90d)")
+    tc.add_argument("--ttl", help="required, for example 30d (maximum 90d)")
     tc.add_argument("--file", help="write the token to this new file (mode 600) instead of printing it")
     ts.add_parser("list")
     ts.add_parser("revoke").add_argument("name")
     tr = ts.add_parser("rotate", help="new secret for an existing token (same id, scopes and source)")
     tr.add_argument("name")
     tr.add_argument("--grace", help="keep the old secret valid for this long, for example 1h (maximum 1d)")
+    tr.add_argument("--file", help="write the new secret to this new file (mode 600, never overwritten) and print only its path")
     ta = ts.add_parser("audit", help="the token audit log")
     ta.add_argument("--failed", action="store_true")
-    ta.add_argument("--limit", type=int, default=50)
+    ta.add_argument("--user", help="list this user's tokens (names NAME or NAME.<service>) instead of the log; use with --json")
+    ta.add_argument("--json", action="store_true", help="with --user: a JSON list (never a secret or hash)")
+    ta.add_argument("--limit", type=int, default=None, help="rows to show (default 50)")
     return p
 
 
 def main(argv=None, out=lambda text="": print(text, flush=True), *, clock=None, sleep=time.sleep) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    if args.cmd == "tokens" and args.tokens_cmd == "audit":
+        if args.json != (args.user is not None):
+            out("usage error: tokens audit: --user NAME and --json go together")
+            return 2
+        if args.user is not None and (args.failed or args.limit is not None):
+            out("usage error: tokens audit --user NAME --json takes no --failed or --limit")
+            return 2
     try:
         instance = config.get_instance(args.instance, args.home, args.port)
     except ConfigError as e:
