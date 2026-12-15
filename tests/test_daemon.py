@@ -169,7 +169,10 @@ def test_read_pid(inst):
     assert daemon.read_pid(inst) == os.getpid()
 
 
-@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux /proc/<pid>/stat zombie state")
+@pytest.mark.skipif(
+    not sys.platform.startswith("linux"),
+    reason="Linux /proc/<pid>/stat zombie state",
+)
 def test_pid_alive_treats_linux_zombie_as_stopped():
     proc = subprocess.Popen([sys.executable, "-c", "pass"])
     try:
