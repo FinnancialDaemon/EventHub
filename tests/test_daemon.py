@@ -169,6 +169,16 @@ def test_read_pid(inst):
     assert daemon.read_pid(inst) == os.getpid()
 
 
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux /proc/<pid>/stat zombie state")
+def test_pid_alive_treats_linux_zombie_as_stopped():
+    proc = subprocess.Popen([sys.executable, "-c", "pass"])
+    try:
+        os.waitid(os.P_PID, proc.pid, os.WEXITED | os.WNOWAIT)
+        assert not daemon.pid_alive(proc.pid)
+    finally:
+        proc.wait()
+
+
 def test_log_lines_have_no_secret_and_a_timestamp(inst, capsys):
     a = AuthStore(inst.auth_db, SystemClock())
     token = a.create("rd", ["read"], ttl="30d")[1]

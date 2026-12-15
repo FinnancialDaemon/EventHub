@@ -78,14 +78,24 @@ def health(port) -> bool:
         return False
 
 
+def _linux_zombie(pid: int) -> bool:
+    try:
+        with open(f"/proc/{pid}/stat", "rb") as f:
+            raw = f.read()
+    except OSError:
+        return False
+    i = raw.rfind(b")")
+    return i >= 0 and raw[i + 2:i + 3] == b"Z"
+
+
 def pid_alive(pid: int) -> bool:
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
         return False
     except PermissionError:
-        return True
-    return True
+        return not _linux_zombie(pid)
+    return not _linux_zombie(pid)
 
 
 def read_pid(instance):
